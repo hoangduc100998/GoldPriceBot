@@ -1,0 +1,49 @@
+name: GoldPriceBot
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Chế độ chạy
+        type: choice
+        options: [monitor, dry-run, test-telegram]
+        default: monitor
+permissions:
+  contents: write
+concurrency:
+  group: gold-price-monitor
+  cancel-in-progress: false
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - name: Check prices
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MODE: ${{ inputs.mode || 'monitor' }}
+        run: |
+          case "$MODE" in
+            dry-run) python bot.py --dry-run ;;
+            test-telegram) python bot.py --test-telegram ;;
+            *) python bot.py ;;
+          esac
+      - name: Persist successful changes
+        if: always()
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add last_prices.json
+          if ! git diff --cached --quiet; then
+            git commit -m 'Update gold price baseline'
+            git push
+          fi
