@@ -50,8 +50,51 @@ def price(s):
     return n
 
 
+# GOLDPRICEBOT V1.2 - doc rieng bang gia Ngoc Thinh
+def parse_ngoc_thinh(html, source):
+    _, _, _, labels = source
+    soup = BeautifulSoup(html, 'html.parser')
+    text = unicodedata.normalize('NFC', soup.get_text(' ', strip=True))
+    text = re.sub(r'\s+', ' ', text)
+    header = re.compile(r'Loại\s+vàng\s+Mua\s+vào\s+Bán\s+ra', re.I)
+    amount = r'(\d{1,3}(?:[.,]\d{3})+|\d+)(?:\s*[đĐ₫])?'
+    pattern = r'\s*'.join(
+        re.escape(label) + r'\s+' + amount + r'\s+' + amount
+        for label in labels
+    )
+    candidates = []
+    for h in header.finditer(text):
+        match = re.match(r'\s*' + pattern, text[h.end():], re.I)
+        if not match:
+            continue
+        values = match.groups()
+        found = {}
+        for i, label in enumerate(labels):
+            buy, sell = price(values[2*i]), price(values[2*i+1])
+            if buy > sell:
+                raise ValueError('Ngọc Thịnh: Cặp giá bất thường')
+            found[label] = [buy, sell]
+        candidates.append(found)
+    if not candidates:
+        raise ValueError('Ngọc Thịnh: Không đọc đủ 7 cặp giá')
+    if any(c != candidates[0] for c in candidates):
+        raise ValueError('Ngọc Thịnh: Hai bảng giá không khớp')
+    updated = re.search(
+        r'CẬP NHẬT LÚC\s*:?\s*(\d{1,2}:\d{2}(?::\d{2})?\s+\d{1,2}/\d{1,2}/\d{4})',
+        text, re.I
+    )
+    return {
+        'prices': candidates[0],
+        'updated': updated.group(1) if updated else 'Website không hiển thị thời gian',
+        'checked': datetime.now(ZoneInfo('Asia/Ho_Chi_Minh')).isoformat(timespec='seconds')
+    }
+
+
 def parse(html, source):
     key, name, url, labels = source
+
+    if key == 'ngoc_thinh':
+        return parse_ngoc_thinh(html, source)
 
     soup = BeautifulSoup(html, 'html.parser')
     expected = {norm(x): x for x in labels}
