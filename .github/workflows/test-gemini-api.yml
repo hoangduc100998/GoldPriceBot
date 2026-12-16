@@ -1,0 +1,28 @@
+name: Test Gemini API - Ngoc Thinh
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Gemini image model API ID
+        default: gemini-3.1-flash-image-preview
+        required: true
+permissions:
+  contents: read
+jobs:
+  test-gemini-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - name: Test Gemini API image
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_IMAGE_MODEL: ${{ inputs.model }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python gemini_api_test.py
