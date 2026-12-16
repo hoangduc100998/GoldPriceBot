@@ -1,29 +1,42 @@
+
 name: GoldPriceBot
+
 on:
   workflow_dispatch:
     inputs:
       mode:
         description: Chế độ chạy
         type: choice
-        options: [monitor, dry-run, test-telegram]
+        options: [monitor, dry-run, test-telegram, test-images]
         default: monitor
+
 permissions:
   contents: write
+
 concurrency:
   group: gold-price-monitor
   cancel-in-progress: false
+
 jobs:
   monitor:
     runs-on: ubuntu-latest
     timeout-minutes: 12
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
+
       - run: pip install -r requirements.txt
+
       - run: python -m playwright install --with-deps chromium
+
+      - name: Install image fonts
+        run: sudo apt-get install -y fonts-liberation
+
       - name: Check prices
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -33,10 +46,12 @@ jobs:
           case "$MODE" in
             dry-run) python bot.py --dry-run ;;
             test-telegram) python bot.py --test-telegram ;;
+            test-images) python bot.py --test-images ;;
             *) python bot.py ;;
           esac
+
       - name: Persist successful changes
-        if: always()
+        if: ${{ always() && inputs.mode == 'monitor' }}
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
