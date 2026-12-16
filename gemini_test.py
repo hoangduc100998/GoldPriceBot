@@ -6,7 +6,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from PIL import Image
 from playwright.sync_api import sync_playwright
-from bot import SOURCES, send_photo
+from bot import SOURCES, send_photo, fetch
 
 ROOT = Path(__file__).resolve().parent
 
@@ -36,35 +36,6 @@ def prompt_for(now, prices):
         'Không thay đổi vị trí, kích thước, màu sắc bảng giá, logo, góc chụp, người và khung cảnh xung quanh. Chỉ thay đổi những số liệu được yêu cầu.'
     )
 
-def capture_prices(source, target):
-    from bot import close_ngoc_thinh_popup, parse_ngoc_thinh
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        try:
-            page = browser.new_page(locale='vi-VN', viewport={'width':1366,'height':1000}, timezone_id='Asia/Ho_Chi_Minh')
-            page.goto(source[2], wait_until='domcontentloaded', timeout=45000)
-            page.wait_for_timeout(3000)
-            if not close_ngoc_thinh_popup(page):
-                page.wait_for_timeout(2000)
-                close_ngoc_thinh_popup(page)
-            page.wait_for_timeout(2000)
-            new = parse_ngoc_thinh(page.content(), source)
-            # Find a visible DOM container containing all seven labels and prices.
-            labels = list(new['prices'])
-            box = page.evaluate('''({labels, prices}) => {
-              const norm = s => s.normalize('NFC').replace(/\s+/g,' ').trim().toLowerCase();
-              const candidates = [...document.querySelectorAll('body *')].filter(e => {
-                const r=e.getBoundingClientRect(), t=norm(e.innerText||'');
-                return r.width>200 && r.height>100 && r.width<=innerWidth && r.height<1800 && labels.every(l=>t.includes(norm(l))) && t.includes('mua vào') && t.includes('bán ra') && prices.every(n=>t.replace(/[.,\s]/g,'').includes(String(n))) && getComputedStyle(e).visibility==='visible';
-              }).sort((a,b)=>{const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.width*x.height-y.width*y.height});
-              if(!candidates.length)return false;
-              candidates[0].setAttribute('data-gold-test-capture','1');return true;
-            }''', {'labels':labels,'prices':[n for pair in new['prices'].values() for n in pair]})
-            if not box: raise RuntimeError('Không tìm thấy vùng bảng giá để chụp')
-            page.locator('[data-gold-test-capture="1"]').screenshot(path=str(target), timeout=15000)
-            return new
-        finally: browser.close()
-
 def snapshot(page, stage):
     print(f'DEBUG: {stage}', flush=True)
     try:
@@ -75,7 +46,7 @@ def snapshot(page, stage):
     except Exception as exc:
         print(f'DEBUG: không gửi được ảnh ({type(exc).__name__})', flush=True)
 
-def generate(template, price_screen, prompt):
+def generate(template, prompt):
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(locale='vi-VN', viewport={'width':1440,'height':1000})
@@ -96,24 +67,43 @@ def generate(template, price_screen, prompt):
                 button = page.locator('button[aria-label*="Upload" i], button[aria-label*="Add files" i], button[aria-label*="Thêm tệp" i]').first
                 button.click(timeout=10000)
                 if not upload.count():
-                    import re
                     with page.expect_file_chooser(timeout=15000) as chooser:
                         page.get_by_text(re.compile(r'^(Upload files|Tải tệp lên|Tải lên tệp)$',re.I)).first.click(timeout=10000)
-                    chooser.value.set_files([str(template), str(price_screen)])
-                else: upload.set_input_files([str(template), str(price_screen)])
-            else: upload.set_input_files([str(template), str(price_screen)])
-            page.wait_for_timeout(1500)
-            snapshot(page, stage)
+                    chooser.value.set_files(str(template))
+                else: upload.set_input_files(str(template))
+            else: upload.set_input_files(str(template))
+            stage = '03b - Chờ ảnh đính kèm sẵn sàng'
+            # Preview is not proof of server upload. Require a visible preview
+            # and no visible upload progress before submitting.
+            preview = page.locator('img[src^="blob:"]:visible, img[src^="data:image/"]:visible, [class*="attachment"] img:visible, [class*="preview"] img:visible')
+            preview.first.wait_for(state='visible', timeout=30000)
             stage = '04 - Nhập câu lệnh'
             editor.fill(prompt)
-            page.wait_for_timeout(3000)
+            send = page.get_by_role('button', name=re.compile(r'^(Send( message| prompt)?|Gửi( tin nhắn| lời nhắc)?)$',re.I)).first
+            stage = '04b - Kiểm tra sẵn sàng gửi'
+            deadline = time.monotonic()+30
+            stable = 0
+            while time.monotonic()<deadline:
+                busy = page.locator('[role="progressbar"]:visible, [aria-busy="true"]:visible, mat-progress-spinner:visible').count()
+                if send.count() and send.is_visible() and send.is_enabled() and not busy:
+                    stable += 1
+                    if stable >= 3: break
+                else: stable = 0
+                page.wait_for_timeout(1000)
+            else: raise RuntimeError('Không xác nhận được ảnh và nút gửi sẵn sàng')
             snapshot(page, stage)
             stage = '05 - Gửi yêu cầu'
             before = set(page.locator('img').evaluate_all('(els)=>els.map(e=>e.currentSrc||e.src)'))
-            import re
-            send = page.get_by_role('button', name=re.compile(r'^(Send( message| prompt)?|Gửi( tin nhắn| lời nhắc)?)$',re.I)).first
-            send.click(timeout=20000)
-            page.wait_for_timeout(1500)
+            send.click(timeout=10000)
+            stage = '05b - Xác nhận Gemini tiếp nhận'
+            deadline = time.monotonic()+30
+            while time.monotonic()<deadline:
+                if urlsplit(page.url).hostname == 'accounts.google.com':
+                    raise RuntimeError('Gemini yêu cầu đăng nhập')
+                if page.locator('user-query:visible, [data-message-author-role="user"]:visible, model-response:visible').count():
+                    break
+                page.wait_for_timeout(1000)
+            else: raise RuntimeError('Chưa thấy yêu cầu xuất hiện trong cuộc trò chuyện sau 30 giây')
             snapshot(page, stage)
             stage = '06 - Chờ ảnh kết quả'
             deadline = time.monotonic()+60
@@ -136,15 +126,14 @@ def generate(template, price_screen, prompt):
             browser.close()
 
 def main():
-    print('GoldPriceBot V1.5.3 – Gemini Debug', flush=True)
+    print('GoldPriceBot V1.5.4 – Gemini Debug', flush=True)
     source=next(s for s in SOURCES if s[0]=='ngoc_thinh')
-    price_screen = ROOT / 'ngoc_thinh_live.png'
-    new=capture_prices(source, price_screen)
+    new=fetch(source)
     if set(new['prices'])!=set(source[3]): raise ValueError('Thiếu 7 cặp giá')
     template=random.choice(sorted((ROOT/'templates').glob('NT[1-6].webp')))
     now=datetime.now(ZoneInfo('Asia/Ho_Chi_Minh'))
     print(f'TEST Gemini: {template.name}; {now.isoformat()}',flush=True)
-    data=generate(template,price_screen,prompt_for(now,new['prices']))
+    data=generate(template,prompt_for(now,new['prices']))
     caption='TEST GEMINI – Ngọc Thịnh (CHƯA xác minh ảnh, không dùng đăng tin)\nẢnh minh họa AI. Giá đối chiếu từ website (mua/bán):\n'+'\n'.join(f'{k}: {v[0]:,} / {v[1]:,}' for k,v in new['prices'].items())+'\n'+source[2]
     send_photo(data,caption)
     print('Đã gửi ảnh thử nghiệm; không lưu baseline.',flush=True)
