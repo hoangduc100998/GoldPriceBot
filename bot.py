@@ -453,6 +453,20 @@ def fetch(source):
 
                     page.wait_for_timeout(1500)
 
+            if key == 'vinh_diep_huy':
+                print('VDH DEBUG: kiểm tra cấu trúc bảng giá')
+                for i, frame in enumerate(page.frames[:8]):
+                    try:
+                        info = frame.evaluate("""() => ({
+                            tables: document.querySelectorAll('table').length,
+                            rows: document.querySelectorAll('tr, [role=row]').length,
+                            text: (document.body?.innerText || '').split('\\n').map(x => x.trim()).filter(Boolean).filter(x => /vàng|trang 980|mua vào|bán ra|cập nhật|^[0-9., ]+[↑↓]?$/i.test(x)).slice(0, 70),
+                            cells: Array.from(document.querySelectorAll('tr, [role=row]')).slice(0, 20).map(r => Array.from(r.querySelectorAll('td, th, [role=cell], [role=columnheader]')).map(c => c.innerText.trim().slice(0, 100)))
+                        })""")
+                        print(f'VDH DEBUG frame {i}: ' + json.dumps(info, ensure_ascii=False))
+                    except Exception as e:
+                        print(f'VDH DEBUG frame {i}: {type(e).__name__}')
+
             raise ValueError(
                 'Không đọc được bảng sau khi mở trình duyệt: '
                 + last_error
@@ -575,7 +589,7 @@ def main():
 
     errors = 0
     total = 0
-    print("GoldPriceBot V1.3.2: bắt đầu kiểm tra 6 tiệm vàng", flush=True)
+    print("GoldPriceBot V1.3.3 DEBUG: bắt đầu kiểm tra 6 tiệm vàng", flush=True)
 
     for source in SOURCES:
 
