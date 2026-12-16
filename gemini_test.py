@@ -94,3 +94,71 @@ def generate(template, prompt):
             send = None
             while time.monotonic()<deadline:
                 for selector in selectors:
+                    for candidate in page.locator(selector).all():
+                        if not candidate.is_visible() or not candidate.is_enabled():
+                            continue
+                        meta = candidate.evaluate("e=>({label:e.getAttribute('aria-label')||'',title:e.getAttribute('title')||'',tip:e.getAttribute('mattooltip')||'',text:e.innerText||'',busy:e.getAttribute('aria-busy'),disabled:e.getAttribute('aria-disabled')})")
+                        desc = ' '.join(str(v) for v in meta.values()).casefold()
+                        if any(x in desc for x in ('cancel','hủy','huỷ','stop','dừng')) or meta['busy']=='true' or meta['disabled']=='true':
+                            continue
+                        send = candidate
+                        print(f'DEBUG: Nút gửi: {selector}; {meta}', flush=True)
+                        break
+                    if send is not None: break
+                if send is not None: break
+                page.wait_for_timeout(1000)
+            if send is None:
+                print('DEBUG: Các nút đang hiển thị:', page.locator('button:visible').evaluate_all("els=>els.map(e=>({label:e.getAttribute('aria-label'),title:e.title,tip:e.getAttribute('mattooltip'),text:(e.innerText||'').slice(0,80),disabled:e.disabled,cls:String(e.className).slice(0,150)}))"), flush=True)
+                raise RuntimeError('Không nhận diện được nút gửi khả dụng')
+            snapshot(page, stage)
+            stage = '05 - Gửi yêu cầu'
+            before = set(page.locator('img').evaluate_all('(els)=>els.map(e=>e.currentSrc||e.src)'))
+            send.click(timeout=10000)
+            stage = '05b - Xác nhận Gemini tiếp nhận'
+            deadline = time.monotonic()+30
+            while time.monotonic()<deadline:
+                if urlsplit(page.url).hostname == 'accounts.google.com':
+                    raise RuntimeError('Gemini yêu cầu đăng nhập')
+                if page.locator('user-query:visible, [data-message-author-role="user"]:visible, model-response:visible').count():
+                    break
+                page.wait_for_timeout(1000)
+            else: raise RuntimeError('Chưa thấy yêu cầu xuất hiện trong cuộc trò chuyện sau 30 giây')
+            snapshot(page, stage)
+            stage = '06 - Chờ ảnh kết quả'
+            deadline = time.monotonic()+60
+            while time.monotonic()<deadline:
+                for img in page.locator('model-response img, [data-message-author-role="assistant"] img, generated-image img').all():
+                    info = img.evaluate('(e)=>({src:e.currentSrc||e.src,w:e.naturalWidth,h:e.naturalHeight})')
+                    if info['src'] in before or min(info['w'],info['h'])<512: continue
+                    try:
+                        encoded = img.evaluate('''async e=>{const r=await fetch(e.currentSrc||e.src);if(!r.ok)throw Error('image fetch');const b=await r.blob();return await new Promise((ok,no)=>{const f=new FileReader();f.onload=()=>ok(f.result.split(',')[1]);f.onerror=no;f.readAsDataURL(b)})}''')
+                        im=Image.open(io.BytesIO(base64.b64decode(encoded))).convert('RGB')
+                        out=io.BytesIO(); im.save(out,format='PNG'); return out.getvalue()
+                    except Exception: continue
+                page.wait_for_timeout(min(5000, max(0, int((deadline-time.monotonic())*1000))))
+            raise RuntimeError('Không tìm thấy ảnh kết quả Gemini trong 60 giây')
+        except Exception as exc:
+            print(f'::error::Gemini lỗi tại {stage} ({type(exc).__name__}): {str(exc)[:300]}', flush=True)
+            snapshot(page, 'LỖI - ' + stage)
+            raise
+        finally:
+            browser.close()
+
+def main():
+    print('GoldPriceBot V1.5.6 – Gemini Debug', flush=True)
+    source=next(s for s in SOURCES if s[0]=='ngoc_thinh')
+    new=fetch(source)
+    if set(new['prices'])!=set(source[3]): raise ValueError('Thiếu 7 cặp giá')
+    template=random.choice(sorted((ROOT/'templates').glob('NT[1-6].webp')))
+    now=datetime.now(ZoneInfo('Asia/Ho_Chi_Minh'))
+    print(f'TEST Gemini: {template.name}; {now.isoformat()}',flush=True)
+    data=generate(template,prompt_for(now,new['prices']))
+    caption='TEST GEMINI – Ngọc Thịnh (CHƯA xác minh ảnh, không dùng đăng tin)\nẢnh minh họa AI. Giá đối chiếu từ website (mua/bán):\n'+'\n'.join(f'{k}: {v[0]:,} / {v[1]:,}' for k,v in new['prices'].items())+'\n'+source[2]
+    send_photo(data,caption)
+    print('Đã gửi ảnh thử nghiệm; không lưu baseline.',flush=True)
+
+if __name__=='__main__':
+    try: main()
+    except Exception as e:
+        print(f'::error::Gemini test thất bại ({type(e).__name__}). Xem giai đoạn lỗi và ảnh DEBUG trên Telegram. Nếu Gemini yêu cầu đăng nhập hoặc chặn truy cập, không tìm cách vượt qua.',flush=True)
+        raise SystemExit(1) from None
