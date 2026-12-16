@@ -127,17 +127,16 @@ def parse_vinh_diep_huy(html, source):
     expected = {norm(label): label for label in labels}
     candidates = []
     def cell_price(cell):
-        text = cell.get_text(' ', strip=True)
-        m = re.fullmatch(r'\s*(\d{1,3}(?:[.,]\d{3})+|\d+)(?:\s*[đĐ₫])?(?:\s*(?:không đổi|tăng|giảm|[↑↓↗↘▲▼🔺🔻⬆⬇−–—=\ufe0f]))*\s*', text, re.I)
+        text = unicodedata.normalize('NFC', cell.get_text(' ', strip=True))
+        amount = r'(?:\d{1,3}(?:[.,]\d{3})+|\d+)'
+        arrows = r'[↑↓↗↘▲▼🔺🔻⬆⬇−–—=\ufe0f]'
+        m = re.fullmatch(
+            rf'\s*({amount})(?:\s*[đĐ₫])?'
+            rf'(?:\s*{arrows})*'
+            rf'(?:\s*(?:không đổi|(?:tăng|giảm)\s*{amount}(?:\s*[đĐ₫])?))?'
+            rf'(?:\s*{arrows})*\s*', text, re.I)
         if not m:
-            # Status labels may be separate accessible text in the cell.
-            parts = list(cell.stripped_strings)
-            nums = [x for x in parts if re.fullmatch(r'\d{1,3}(?:[.,]\d{3})+|\d+', x)]
-            if len(nums) != 1 or not parts or parts[0] != nums[0]:
-                raise ValueError('Ô giá không hợp lệ')
-            if any(re.search(r'\d', x) for x in parts[1:]):
-                raise ValueError('Ô giá chứa nhiều số')
-            return price(nums[0])
+            raise ValueError('Ô giá Vĩnh Diệp Huy không hợp lệ')
         return price(m.group(1))
     for table in soup.find_all('table'):
         found = {}
@@ -453,20 +452,6 @@ def fetch(source):
 
                     page.wait_for_timeout(1500)
 
-            if key == 'vinh_diep_huy':
-                print('VDH DEBUG: kiểm tra cấu trúc bảng giá')
-                for i, frame in enumerate(page.frames[:8]):
-                    try:
-                        info = frame.evaluate("""() => ({
-                            tables: document.querySelectorAll('table').length,
-                            rows: document.querySelectorAll('tr, [role=row]').length,
-                            text: (document.body?.innerText || '').split('\\n').map(x => x.trim()).filter(Boolean).filter(x => /vàng|trang 980|mua vào|bán ra|cập nhật|^[0-9., ]+[↑↓]?$/i.test(x)).slice(0, 70),
-                            cells: Array.from(document.querySelectorAll('tr, [role=row]')).slice(0, 20).map(r => Array.from(r.querySelectorAll('td, th, [role=cell], [role=columnheader]')).map(c => c.innerText.trim().slice(0, 100)))
-                        })""")
-                        print(f'VDH DEBUG frame {i}: ' + json.dumps(info, ensure_ascii=False))
-                    except Exception as e:
-                        print(f'VDH DEBUG frame {i}: {type(e).__name__}')
-
             raise ValueError(
                 'Không đọc được bảng sau khi mở trình duyệt: '
                 + last_error
@@ -589,7 +574,7 @@ def main():
 
     errors = 0
     total = 0
-    print("GoldPriceBot V1.3.3 DEBUG: bắt đầu kiểm tra 6 tiệm vàng", flush=True)
+    print("GoldPriceBot V1.3.4: bắt đầu kiểm tra 6 tiệm vàng", flush=True)
 
     for source in SOURCES:
 
