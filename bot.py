@@ -25,7 +25,11 @@ SOURCES = [
      'https://kimkhanhviethung.vn/tra-cuu-gia-vang.html',
      ['Vàng 999.9', 'Vàng Nhẫn Khâu 98',
       'Vàng Nhẫn Khâu 97 (Quảng Nam)',
-      'Vàng Nhẫn Khâu 96', 'Nữ trang 980'])
+      'Vàng Nhẫn Khâu 96', 'Nữ trang 980']),
+    ('phu_loc', 'Hiệu Vàng Phú Lộc', 'https://phulocjdn.com/',
+     ['Vàng 999.9', 'Vàng 980', 'Vàng 960', 'Vàng Nữ Trang 980', 'Vàng 610']),
+    ('vinh_diep_huy', 'Vĩnh Diệp Huy', 'https://vinhdiephuy.vn/',
+     ['Vàng ép vỉ 9999', 'Vàng nhẫn 9999', 'Vàng nhẫn 98', 'Vàng nhẫn 96', 'Nữ trang 980', 'Vàng tây 610'])
 ]
 
 STATE = Path('last_prices.json')
@@ -90,8 +94,38 @@ def parse_ngoc_thinh(html, source):
     }
 
 
+def parse_new_shop(html, source):
+    key, name, _, labels = source
+    soup = BeautifulSoup(html, 'html.parser')
+    text = unicodedata.normalize('NFC', soup.get_text(' ', strip=True))
+    text = re.sub(r'\s+', ' ', text)
+    amount = r'(\d{1,3}(?:[.,]\d{3})+|\d+)(?:\s*[đĐ₫])?'
+    suffix = r'(?:\s*(?:không đổi|tăng|giảm|[↑↓↗↘▲▼🔺🔻]))*'
+    prefix = r'(?:Hiệu\s+Vàng\s+Phú\s+Lộc\s+)?' if key == 'phu_loc' else ''
+    pattern = r'\s*'.join(prefix + re.escape(label) + r'\s+' + amount + suffix + r'\s+' + amount + suffix for label in labels)
+    candidates = []
+    for h in re.finditer(r'Loại\s+vàng\s+Mua\s+vào\s+Bán\s+ra', text, re.I):
+        m = re.match(r'\s*' + pattern + r'(?![\d.,])', text[h.end():], re.I)
+        if not m:
+            continue
+        values = m.groups()
+        found = {label: [price(values[2*i]), price(values[2*i+1])] for i, label in enumerate(labels)}
+        if any(a > b for a, b in found.values()):
+            raise ValueError('Cặp giá bất thường')
+        candidates.append(found)
+    if not candidates or any(c != candidates[0] for c in candidates):
+        raise ValueError('Không tìm được bảng đầy đủ, nhất quán')
+    updated = re.search(r'Cập nhật(?: lúc)?\s*:?\s*(\d{1,2}:\d{2}(?::\d{2})?\s+\d{1,2}/\d{1,2}/\d{4})', text, re.I)
+    if not updated:
+        raise ValueError('Không tìm thấy thời gian cập nhật')
+    return {'prices': candidates[0], 'updated': updated.group(1), 'checked': datetime.now(ZoneInfo('Asia/Ho_Chi_Minh')).isoformat(timespec='seconds')}
+
+
 def parse(html, source):
     key, name, url, labels = source
+
+    if key in ('phu_loc', 'vinh_diep_huy'):
+        return parse_new_shop(html, source)
 
     if key == 'ngoc_thinh':
         return parse_ngoc_thinh(html, source)
@@ -270,7 +304,7 @@ def fetch(source):
     key, name, url, labels = source
 
     # Ngoc Thinh va Vang Tru su dung trinh duyet
-    if key not in ('vang_tru', 'ngoc_thinh'):
+    if key not in ('vang_tru', 'ngoc_thinh', 'phu_loc', 'vinh_diep_huy'):
         try:
             r = requests.get(
                 url,
@@ -325,7 +359,7 @@ def fetch(source):
                 page.wait_for_timeout(2000)
 
             # Mo bang gia Vang Tru va Ngoc Diep
-            if key in ('vang_tru', 'ngoc_diep'):
+            if key in ('vang_tru', 'ngoc_diep', 'phu_loc'):
 
                 for item in page.get_by_text(
                     re.compile(
