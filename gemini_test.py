@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from PIL import Image
+from PIL import Image, ImageOps
 from playwright.sync_api import sync_playwright
 from bot import SOURCES, send_photo, fetch
 
@@ -49,8 +49,15 @@ def snapshot(page, stage):
 # Inspect visible progress indicators around the attachment, not the whole page.
 ATTACHMENT_STATUS = r"""img => {
   const r = img.getBoundingClientRect();
-  const visible = e => { const b=e.getBoundingClientRect(), s=getComputedStyle(e);
-    return b.width>0 && b.height>0 && s.visibility!=='hidden' && s.display!=='none' && s.opacity!=='0'; };
+  const visible = e => {
+    const b=e.getBoundingClientRect();
+    if (!b.width || !b.height) return false;
+    for (let n=e; n; n=n.parentElement || n.getRootNode()?.host) {
+      const s=getComputedStyle(n);
+      if (s.display==='none' || s.visibility==='hidden' || s.visibility==='collapse' || Number(s.opacity)<=0.01 || s.contentVisibility==='hidden' || n.hidden) return false;
+    }
+    return true;
+  };
   const overlap = e => { const b=e.getBoundingClientRect();
     return b.left<r.right && b.right>r.left && b.top<r.bottom && b.bottom>r.top; };
   const selector = '[role=progressbar], [aria-busy=true], mat-spinner, mat-progress-spinner, [class*=spinner i], [class*=loading i], [class*=progress i], [class*=loader i], svg, circle';
@@ -65,7 +72,7 @@ ATTACHMENT_STATUS = r"""img => {
     }
     return true;
   });
-  return {loaded:img.complete && img.naturalWidth>0,
+  return {loaded:visible(img) && img.complete && img.naturalWidth>0,
     indicators:found.map(e=>e.tagName+':'+String(e.getAttribute('class')||'').slice(0,100))};
 }"""
 
@@ -91,15 +98,27 @@ def wait_attachment(page, preview, pending):
         page.wait_for_timeout(500)
     raise RuntimeError('Ảnh chưa sẵn sàng sau 120 giây; không nhấn gửi')
 
+def optimize_jpg(template, target):
+    with Image.open(template) as source:
+        im = ImageOps.exif_transpose(source).convert('RGB')
+    im.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+    while True:
+        for quality in (92, 88, 84, 80, 76):
+            im.save(target, format='JPEG', quality=quality, optimize=True, subsampling=0)
+            if target.stat().st_size <= 500_000:
+                print(f'DEBUG JPG: {template.name}: {template.stat().st_size} -> {target.stat().st_size} bytes; {im.size}; quality={quality}', flush=True)
+                return
+        if max(im.size) <= 1024:
+            raise RuntimeError('Không thể tối ưu JPG dưới 500 KB mà giữ độ phân giải tối thiểu')
+        im.thumbnail((max(1024, int(max(im.size)*0.85)),)*2, Image.Resampling.LANCZOS)
+
 def generate(template, prompt):
     with tempfile.TemporaryDirectory() as tmp:
-        png = Path(tmp) / "ngoc-thinh.png"
-        with Image.open(template) as im:
-            im.convert("RGB").save(png, format="PNG")
-        print(f"DEBUG: PNG {png.stat().st_size} bytes", flush=True)
-        return generate_png(png, prompt)
+        jpg = Path(tmp) / 'ngoc-thinh.jpg'
+        optimize_jpg(template, jpg)
+        return generate_jpg(jpg, prompt)
 
-def generate_png(template, prompt):
+def generate_jpg(template, prompt):
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(locale='vi-VN', viewport={'width':1440,'height':1000})
@@ -188,6 +207,8 @@ def generate_png(template, prompt):
             wait_attachment(page, preview, pending)
             stage = '05 - Gửi yêu cầu'
             before = set(page.locator('img').evaluate_all('(els)=>els.map(e=>e.currentSrc||e.src)'))
+            if not send.is_visible() or not send.is_enabled():
+                raise RuntimeError('Nút gửi không còn sẵn sàng')
             send.click(timeout=10000)
             stage = '05b/06 - Tiếp nhận và chờ ảnh'
             started = time.monotonic()
@@ -237,7 +258,7 @@ def generate_png(template, prompt):
             browser.close()
 
 def main():
-    print('GoldPriceBot V1.6 – Fix Image Upload Loading', flush=True)
+    print('GoldPriceBot V1.7 – JPG Upload Optimization', flush=True)
     source=next(s for s in SOURCES if s[0]=='ngoc_thinh')
     new=fetch(source)
     if set(new['prices'])!=set(source[3]): raise ValueError('Thiếu 7 cặp giá')
