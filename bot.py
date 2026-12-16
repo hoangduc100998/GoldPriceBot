@@ -461,6 +461,21 @@ def fetch(source):
             browser.close()
 
 
+def fetch_with_retry(source, attempts=3):
+    import time
+    for attempt in range(1, attempts + 1):
+        try:
+            result = fetch(source)
+            if set(result['prices']) != set(source[3]):
+                raise ValueError('Thiếu loại vàng')
+            return result
+        except Exception as e:
+            print(f'{source[1]}: Lần {attempt}/{attempts} thất bại ({type(e).__name__})', flush=True)
+            if attempt == attempts:
+                raise
+            time.sleep(3)
+
+
 def fmt(n):
     return f'{n:,}'
 
@@ -574,15 +589,24 @@ def main():
 
     if '--test-images' in sys.argv:
         from price_image import render
+        errors = 0
+        sent = 0
+        print('GoldPriceBot V1.4.1: thử nghiệm gửi ảnh', flush=True)
         for source in SOURCES:
-            if source[0] not in ('ngoc_thinh', 'vang_tru'):
+            key, name, url, labels = source
+            if key not in ('ngoc_thinh', 'vang_tru'):
                 continue
-            new = fetch(source)
-            if set(new['prices']) != set(source[3]):
-                raise ValueError('Thiếu loại vàng')
-            data, _ = render(source[0], new, source[3])
-            send_photo(data, f"TEST – {source[1]}\nNguồn: {source[2]}\nẢnh minh họa từ mẫu; giá lấy từ website.")
-        return 0
+            try:
+                new = fetch_with_retry(source)
+                data, _ = render(key, new, labels)
+                send_photo(data, f"TEST – {name}\nNguồn: {url}\nẢnh minh họa từ mẫu; giá lấy từ website.")
+                sent += 1
+                print(f'{name}: Đã gửi ảnh Telegram', flush=True)
+            except Exception as e:
+                errors += 1
+                print(f'::error::{name}: {type(e).__name__}: {str(e)[:200]}', flush=True)
+        print(f'Tổng kết thử ảnh: {sent}/2 ảnh đã gửi; {errors} nguồn lỗi. Không lưu baseline.', flush=True)
+        return int(errors > 0)
 
     dry = '--dry-run' in sys.argv
 
@@ -596,7 +620,7 @@ def main():
 
     errors = 0
     total = 0
-    print("GoldPriceBot V1.4: bắt đầu kiểm tra 6 tiệm vàng", flush=True)
+    print("GoldPriceBot V1.4.1: bắt đầu kiểm tra 6 tiệm vàng", flush=True)
 
     for source in SOURCES:
 
