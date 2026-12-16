@@ -63,6 +63,8 @@ ATTACHMENT_STATUS = r"""img => {
   const selector = '[role=progressbar], [aria-busy=true], mat-spinner, mat-progress-spinner, [class*=spinner i], [class*=loading i], [class*=progress i], [class*=loader i], svg, circle';
   const found = [...document.querySelectorAll(selector)].filter(e => {
     if (!visible(e) || !overlap(e)) return false;
+    // Ignore static class names; retain explicit busy state and running animations.
+    if (!e.matches('[aria-busy=true], [role=progressbar]') && !e.getAnimations({subtree:true}).some(a=>a.playState==='running')) return false;
     const b=e.getBoundingClientRect();
     if (b.width>r.width*1.2 || b.height>r.height*1.2) return false;
     if (e.matches('svg,circle')) {
@@ -89,7 +91,8 @@ def wait_attachment(page, preview, pending):
         if now>=next_log:
             print(f'DEBUG UPLOAD: {status}; active={active}', flush=True)
             next_log=now+5
-        if status['loaded'] and not status['indicators'] and not active:
+        send_ready = any(b.is_visible() and b.is_enabled() and b.get_attribute('aria-busy') != 'true' and b.get_attribute('aria-disabled') != 'true' for b in page.locator('button[aria-label*="Send" i]:not([aria-label*="cancel" i]), button[aria-label*="Gửi" i]:not([aria-label*="hủy" i]), button.send-button, button[data-test-id="send-button"]').all())
+        if status['loaded'] and not status['indicators'] and not active and send_ready:
             quiet = quiet if quiet is not None else now
             if now-quiet>=5:
                 return
@@ -167,10 +170,11 @@ def generate_jpg(template, prompt):
             preview.first.wait_for(state='visible', timeout=30000)
             stage = '03c - Chờ vòng tròn tải ảnh biến mất'
             snapshot(page, '03c - Bắt đầu kiểm tra tải ảnh')
+            stage = '04 - Nhập câu lệnh'
+            editor.fill(prompt)
+            stage = '03c - Kiểm tra ảnh và nút gửi'
             wait_attachment(page, preview, pending)
             snapshot(page, '03c - Ảnh sẵn sàng')
-            stage = '04 - Nhập câu lệnh' 
-            editor.fill(prompt)
             stage = '04b - Kiểm tra sẵn sàng gửi'
             # Prefer explicit send semantics; never click an arbitrary blue button.
             selectors = [
@@ -212,8 +216,8 @@ def generate_jpg(template, prompt):
             send.click(timeout=10000)
             stage = '05b/06 - Tiếp nhận và chờ ảnh'
             started = time.monotonic()
-            deadline = started + 60
-            checkpoints = iter((10, 20, 30, 60))
+            deadline = started + 180
+            checkpoints = iter((10, 20, 30, 60, 120, 180))
             checkpoint = next(checkpoints, None)
             accepted = False
             debug_frames = []
@@ -241,7 +245,7 @@ def generate_jpg(template, prompt):
                     except Exception: continue
                 page.wait_for_timeout(min(5000, max(0, int((deadline-time.monotonic())*1000))))
             try:
-                debug_frames.append((60, page.screenshot(timeout=2000, animations='allow')))
+                debug_frames.append((180, page.screenshot(timeout=2000, animations='allow')))
             except Exception:
                 pass
             for seconds, frame in debug_frames:
@@ -249,7 +253,7 @@ def generate_jpg(template, prompt):
                     send_photo(frame, f'GEMINI DEBUG – Sau {seconds} giây')
                 except Exception as exc:
                     print(f'DEBUG: gửi ảnh lỗi {type(exc).__name__}', flush=True)
-            raise RuntimeError(f'Không tìm thấy ảnh trong 60 giây; accepted={accepted}; pending={len(pending)}')
+            raise RuntimeError(f'Không tìm thấy ảnh trong 180 giây; accepted={accepted}; pending={len(pending)}')
         except Exception as exc:
             print(f'::error::Gemini lỗi tại {stage} ({type(exc).__name__}): {str(exc)[:300]}', flush=True)
             snapshot(page, 'LỖI - ' + stage)
@@ -258,7 +262,7 @@ def generate_jpg(template, prompt):
             browser.close()
 
 def main():
-    print('GoldPriceBot V1.7 – JPG Upload Optimization', flush=True)
+    print('GoldPriceBot V1.8 – Smart Upload Detection', flush=True)
     source=next(s for s in SOURCES if s[0]=='ngoc_thinh')
     new=fetch(source)
     if set(new['prices'])!=set(source[3]): raise ValueError('Thiếu 7 cặp giá')
