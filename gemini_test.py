@@ -41,10 +41,55 @@ def snapshot(page, stage):
     try:
         url = urlsplit(page.url)
         print(f'DEBUG: host={url.hostname}; path={url.path}', flush=True)
-        data = page.screenshot(timeout=10000, animations='disabled')
+        data = page.screenshot(timeout=10000, animations='allow')
         send_photo(data, f'GEMINI DEBUG – {stage}')
     except Exception as exc:
         print(f'DEBUG: không gửi được ảnh ({type(exc).__name__}): {str(exc)[:300]}', flush=True)
+
+# Inspect visible progress indicators around the attachment, not the whole page.
+ATTACHMENT_STATUS = r"""img => {
+  const r = img.getBoundingClientRect();
+  const visible = e => { const b=e.getBoundingClientRect(), s=getComputedStyle(e);
+    return b.width>0 && b.height>0 && s.visibility!=='hidden' && s.display!=='none' && s.opacity!=='0'; };
+  const overlap = e => { const b=e.getBoundingClientRect();
+    return b.left<r.right && b.right>r.left && b.top<r.bottom && b.bottom>r.top; };
+  const selector = '[role=progressbar], [aria-busy=true], mat-spinner, mat-progress-spinner, [class*=spinner i], [class*=loading i], [class*=progress i], [class*=loader i], svg, circle';
+  const found = [...document.querySelectorAll(selector)].filter(e => {
+    if (!visible(e) || !overlap(e)) return false;
+    const b=e.getBoundingClientRect();
+    if (b.width>r.width*1.2 || b.height>r.height*1.2) return false;
+    if (e.matches('svg,circle')) {
+      return e.getAnimations({subtree:true}).some(a=>a.playState==='running') ||
+        !!e.querySelector('animate,animateTransform') ||
+        getComputedStyle(e).animationName!=='none';
+    }
+    return true;
+  });
+  return {loaded:img.complete && img.naturalWidth>0,
+    indicators:found.map(e=>e.tagName+':'+String(e.getAttribute('class')||'').slice(0,100))};
+}"""
+
+def wait_attachment(page, preview, pending):
+    deadline = time.monotonic()+120
+    quiet = None
+    next_log = 0
+    while time.monotonic()<deadline:
+        if urlsplit(page.url).hostname == 'accounts.google.com':
+            raise RuntimeError('Gemini yêu cầu đăng nhập')
+        status = preview.first.evaluate(ATTACHMENT_STATUS, timeout=5000)
+        active = sum(1 for req in pending if (urlsplit(req.url).hostname or '').startswith(('gemini','upload','content')))
+        now = time.monotonic()
+        if now>=next_log:
+            print(f'DEBUG UPLOAD: {status}; active={active}', flush=True)
+            next_log=now+5
+        if status['loaded'] and not status['indicators'] and not active:
+            quiet = quiet if quiet is not None else now
+            if now-quiet>=5:
+                return
+        else:
+            quiet=None
+        page.wait_for_timeout(500)
+    raise RuntimeError('Ảnh chưa sẵn sàng sau 120 giây; không nhấn gửi')
 
 def generate(template, prompt):
     with tempfile.TemporaryDirectory() as tmp:
@@ -101,21 +146,10 @@ def generate_png(template, prompt):
             # and no visible upload progress before submitting.
             preview = page.locator('img[src^="blob:"]:visible, img[src^="data:image/"]:visible, [class*="attachment"] img:visible, [class*="preview"] img:visible')
             preview.first.wait_for(state='visible', timeout=30000)
-            # Wait for a decoded preview and a brief quiet period. This is
-            # a readiness heuristic, not proof of server-side upload.
-            deadline = time.monotonic() + 30
-            quiet = None
-            while time.monotonic() < deadline:
-                loaded = preview.first.evaluate('e => e.complete && e.naturalWidth > 0')
-                if loaded and not pending:
-                    quiet = quiet or time.monotonic()
-                    if time.monotonic() - quiet >= 2:
-                        break
-                else:
-                    quiet = None
-                page.wait_for_timeout(250)
-            else:
-                raise RuntimeError('Ảnh xem trước hoặc mạng chưa sẵn sàng sau 30 giây')
+            stage = '03c - Chờ vòng tròn tải ảnh biến mất'
+            snapshot(page, '03c - Bắt đầu kiểm tra tải ảnh')
+            wait_attachment(page, preview, pending)
+            snapshot(page, '03c - Ảnh sẵn sàng')
             stage = '04 - Nhập câu lệnh' 
             editor.fill(prompt)
             stage = '04b - Kiểm tra sẵn sàng gửi'
@@ -150,6 +184,8 @@ def generate_png(template, prompt):
                 print('DEBUG: Các nút đang hiển thị:', page.locator('button:visible').evaluate_all("els=>els.map(e=>({label:e.getAttribute('aria-label'),title:e.title,tip:e.getAttribute('mattooltip'),text:(e.innerText||'').slice(0,80),disabled:e.disabled,cls:String(e.className).slice(0,150)}))"), flush=True)
                 raise RuntimeError('Không nhận diện được nút gửi khả dụng')
             snapshot(page, stage)
+            stage = '04c - Kiểm tra lại ảnh trước khi gửi'
+            wait_attachment(page, preview, pending)
             stage = '05 - Gửi yêu cầu'
             before = set(page.locator('img').evaluate_all('(els)=>els.map(e=>e.currentSrc||e.src)'))
             send.click(timeout=10000)
@@ -170,7 +206,7 @@ def generate_png(template, prompt):
                 if checkpoint is not None and elapsed >= checkpoint:
                     print(f'DEBUG: {checkpoint}s; accepted={accepted}; pending={len(pending)}', flush=True)
                     try:
-                        debug_frames.append((checkpoint, page.screenshot(timeout=1000, animations='disabled')))
+                        debug_frames.append((checkpoint, page.screenshot(timeout=1000, animations='allow')))
                     except Exception:
                         pass
                     checkpoint = next(checkpoints, None)
@@ -184,7 +220,7 @@ def generate_png(template, prompt):
                     except Exception: continue
                 page.wait_for_timeout(min(5000, max(0, int((deadline-time.monotonic())*1000))))
             try:
-                debug_frames.append((60, page.screenshot(timeout=2000, animations='disabled')))
+                debug_frames.append((60, page.screenshot(timeout=2000, animations='allow')))
             except Exception:
                 pass
             for seconds, frame in debug_frames:
@@ -201,7 +237,7 @@ def generate_png(template, prompt):
             browser.close()
 
 def main():
-    print('GoldPriceBot V1.5.7 – Gemini Debug', flush=True)
+    print('GoldPriceBot V1.6 – Fix Image Upload Loading', flush=True)
     source=next(s for s in SOURCES if s[0]=='ngoc_thinh')
     new=fetch(source)
     if set(new['prices'])!=set(source[3]): raise ValueError('Thiếu 7 cặp giá')
