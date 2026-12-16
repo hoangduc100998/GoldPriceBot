@@ -1,5 +1,5 @@
 """Experimental anonymous Gemini web UI test; no baseline writes."""
-import base64, io, random, time, re
+import base64, io, random, time, re, tempfile
 from urllib.parse import urlsplit
 from pathlib import Path
 from datetime import datetime
@@ -47,10 +47,34 @@ def snapshot(page, stage):
         print(f'DEBUG: không gửi được ảnh ({type(exc).__name__}): {str(exc)[:300]}', flush=True)
 
 def generate(template, prompt):
+    with tempfile.TemporaryDirectory() as tmp:
+        png = Path(tmp) / "ngoc-thinh.png"
+        with Image.open(template) as im:
+            im.convert("RGB").save(png, format="PNG")
+        print(f"DEBUG: PNG {png.stat().st_size} bytes", flush=True)
+        return generate_png(png, prompt)
+
+def generate_png(template, prompt):
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         page = browser.new_page(locale='vi-VN', viewport={'width':1440,'height':1000})
-        stage = '01 - Mở Gemini'
+        pending = set()
+        def request_started(req):
+            if req.resource_type in ('xhr', 'fetch'):
+                pending.add(req)
+        def request_done(req):
+            pending.discard(req)
+        def request_failed(req):
+            request_done(req)
+            print(f'DEBUG NETWORK: failed {req.method} {urlsplit(req.url).hostname} {req.resource_type}', flush=True)
+        def response_received(resp):
+            if resp.request.resource_type in ('xhr', 'fetch') or resp.status >= 400:
+                print(f'DEBUG HTTP: {resp.status} {resp.request.method} {urlsplit(resp.url).hostname} {resp.request.resource_type}', flush=True)
+        page.on('request', request_started)
+        page.on('requestfinished', request_done)
+        page.on('requestfailed', request_failed)
+        page.on('response', response_received)
+        stage = '01 - Mở Gemini' 
         try:
             page.goto('https://gemini.google.com/app', wait_until='domcontentloaded', timeout=60000)
             page.wait_for_timeout(2000)
@@ -77,7 +101,22 @@ def generate(template, prompt):
             # and no visible upload progress before submitting.
             preview = page.locator('img[src^="blob:"]:visible, img[src^="data:image/"]:visible, [class*="attachment"] img:visible, [class*="preview"] img:visible')
             preview.first.wait_for(state='visible', timeout=30000)
-            stage = '04 - Nhập câu lệnh'
+            # Wait for a decoded preview and a brief quiet period. This is
+            # a readiness heuristic, not proof of server-side upload.
+            deadline = time.monotonic() + 30
+            quiet = None
+            while time.monotonic() < deadline:
+                loaded = preview.first.evaluate('e => e.complete && e.naturalWidth > 0')
+                if loaded and not pending:
+                    quiet = quiet or time.monotonic()
+                    if time.monotonic() - quiet >= 2:
+                        break
+                else:
+                    quiet = None
+                page.wait_for_timeout(250)
+            else:
+                raise RuntimeError('Ảnh xem trước hoặc mạng chưa sẵn sàng sau 30 giây')
+            stage = '04 - Nhập câu lệnh' 
             editor.fill(prompt)
             stage = '04b - Kiểm tra sẵn sàng gửi'
             # Prefer explicit send semantics; never click an arbitrary blue button.
@@ -114,19 +153,27 @@ def generate(template, prompt):
             stage = '05 - Gửi yêu cầu'
             before = set(page.locator('img').evaluate_all('(els)=>els.map(e=>e.currentSrc||e.src)'))
             send.click(timeout=10000)
-            stage = '05b - Xác nhận Gemini tiếp nhận'
-            deadline = time.monotonic()+30
-            while time.monotonic()<deadline:
+            stage = '05b/06 - Tiếp nhận và chờ ảnh'
+            started = time.monotonic()
+            deadline = started + 60
+            checkpoints = iter((10, 20, 30, 60))
+            checkpoint = next(checkpoints, None)
+            accepted = False
+            debug_frames = []
+            while time.monotonic() < deadline:
                 if urlsplit(page.url).hostname == 'accounts.google.com':
                     raise RuntimeError('Gemini yêu cầu đăng nhập')
-                if page.locator('user-query:visible, [data-message-author-role="user"]:visible, model-response:visible').count():
-                    break
-                page.wait_for_timeout(1000)
-            else: raise RuntimeError('Chưa thấy yêu cầu xuất hiện trong cuộc trò chuyện sau 30 giây')
-            snapshot(page, stage)
-            stage = '06 - Chờ ảnh kết quả'
-            deadline = time.monotonic()+60
-            while time.monotonic()<deadline:
+                if not accepted and page.locator('user-query:visible, [data-message-author-role="user"]:visible, model-response:visible').count():
+                    accepted = True
+                    print('DEBUG: Đã thấy cuộc trò chuyện', flush=True)
+                elapsed = time.monotonic() - started
+                if checkpoint is not None and elapsed >= checkpoint:
+                    print(f'DEBUG: {checkpoint}s; accepted={accepted}; pending={len(pending)}', flush=True)
+                    try:
+                        debug_frames.append((checkpoint, page.screenshot(timeout=1000, animations='disabled')))
+                    except Exception:
+                        pass
+                    checkpoint = next(checkpoints, None)
                 for img in page.locator('model-response img, [data-message-author-role="assistant"] img, generated-image img').all():
                     info = img.evaluate('(e)=>({src:e.currentSrc||e.src,w:e.naturalWidth,h:e.naturalHeight})')
                     if info['src'] in before or min(info['w'],info['h'])<512: continue
@@ -136,7 +183,16 @@ def generate(template, prompt):
                         out=io.BytesIO(); im.save(out,format='PNG'); return out.getvalue()
                     except Exception: continue
                 page.wait_for_timeout(min(5000, max(0, int((deadline-time.monotonic())*1000))))
-            raise RuntimeError('Không tìm thấy ảnh kết quả Gemini trong 60 giây')
+            try:
+                debug_frames.append((60, page.screenshot(timeout=2000, animations='disabled')))
+            except Exception:
+                pass
+            for seconds, frame in debug_frames:
+                try:
+                    send_photo(frame, f'GEMINI DEBUG – Sau {seconds} giây')
+                except Exception as exc:
+                    print(f'DEBUG: gửi ảnh lỗi {type(exc).__name__}', flush=True)
+            raise RuntimeError(f'Không tìm thấy ảnh trong 60 giây; accepted={accepted}; pending={len(pending)}')
         except Exception as exc:
             print(f'::error::Gemini lỗi tại {stage} ({type(exc).__name__}): {str(exc)[:300]}', flush=True)
             snapshot(page, 'LỖI - ' + stage)
@@ -145,7 +201,7 @@ def generate(template, prompt):
             browser.close()
 
 def main():
-    print('GoldPriceBot V1.5.6 – Gemini Debug', flush=True)
+    print('GoldPriceBot V1.5.7 – Gemini Debug', flush=True)
     source=next(s for s in SOURCES if s[0]=='ngoc_thinh')
     new=fetch(source)
     if set(new['prices'])!=set(source[3]): raise ValueError('Thiếu 7 cặp giá')
