@@ -1,0 +1,75 @@
+"""Manual Gemini API test; never writes price baseline."""
+import os, sys, base64, io, random
+from pathlib import Path
+from datetime import datetime
+from zoneinfo import ZoneInfo
+import requests
+from PIL import Image
+from bot import SOURCES, fetch, send_photo
+def prompt_for(now, prices):
+    original = f"giúp tôi tạo một ảnh mới rõ nét hơn ảnh gốc, thay đổi 10:41 AM thành {now.strftime('%I:%M %p').lstrip('0')}. Tiếp tục, thay đổi 29/08/2026 thành {now:%d/%m/%Y}. Sau đó hãy giúp tôi thay đổi các giá mua vào và bán ra từ ảnh chụp màn hình lên tivi, lưu ý giữ nguyên như ảnh gốc, mua vào màu đỏ và bán ra màu xanh như ảnh gốc, lưu ý giữa các số là dấu , chứ không phải dấu . và không được tự ý thay đổi. BÊN GIÁ BÁN RA LÀ MÀU XANH LÁ CÂY CHỨ KHÔNG PHẢI MÀU XANH DƯƠNG NHƯ ẢNH Ở TRÊN, TẠO LẠI ẢNH MỚI ĐI"
+
+
+    labels = [
+        ('Vàng 9999 (nhẫn tròn)', 'Vàng 9999'),
+        ('Vàng 98 (nhẫn tròn)', 'Vàng 980'),
+        ('Vàng 96 (nhẫn tròn)', 'Vàng 960'),
+        ('Vàng trang sức 24K 98', 'Vàng 980 Nữ trang'),
+        ('Vàng tây 610', 'Vàng 610'),
+        ('Vàng trắng 10K 417', 'Vàng Trắng 10K'),
+        ('Bạc trang sức', 'Bạc Trang Sức'),
+    ]
+    if set(prices) != {key for key, _ in labels}:
+        raise ValueError('Bảng giá không đủ hoặc không đúng 7 loại vàng')
+    lines = []
+    for key, label in labels:
+        buy, sell = prices[key]
+        if not all(type(n) is int and n > 0 for n in (buy, sell)) or buy > sell:
+            raise ValueError(f'Giá không hợp lệ: {key}')
+        lines.append(f'- {label}: Mua vào {buy:,} – Bán ra {sell:,}.')
+    return original + '\n\nThay đổi chính xác giá mua vào và bán ra theo bảng giá sau:\n' + '\n'.join(lines) + (
+        f"\n\nThay đổi cả ngày và giờ ở góc dưới bên phải màn hình tivi thành {now.strftime('%I:%M %p').lstrip('0')} và {now:%d/%m/%Y}. "
+        'Không thay đổi vị trí, kích thước, màu sắc bảng giá, logo, góc chụp, người và khung cảnh xung quanh. Chỉ thay đổi những số liệu được yêu cầu.'
+    )
+
+
+
+ROOT = Path(__file__).resolve().parent
+
+def main():
+    key = os.environ.get('GEMINI_API_KEY')
+    if not key:
+        raise RuntimeError('Missing GEMINI_API_KEY')
+    model = os.environ.get('GEMINI_IMAGE_MODEL', 'gemini-3.1-flash-image-preview')
+    source = next(s for s in SOURCES if s[0] == 'ngoc_thinh')
+    new = fetch(source)
+    now = datetime.now(ZoneInfo('Asia/Ho_Chi_Minh'))
+    template = random.choice(sorted((ROOT/'templates').glob('NT[1-6].webp')))
+    prompt = prompt_for(now, new['prices'])
+    payload = {'contents':[{'parts':[{'text':prompt},{'inline_data':{'mime_type':'image/webp','data':base64.b64encode(template.read_bytes()).decode('ascii')}}]}], 'generationConfig':{'responseModalities':['TEXT','IMAGE']}}
+    print(f'Model: {model}; template: {template.name}; one API request', flush=True)
+    try:
+        response = requests.post(f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', headers={'x-goog-api-key':key}, json=payload, timeout=180)
+    except requests.RequestException:
+        raise RuntimeError('Gemini API network error; no automatic retry') from None
+    if not response.ok:
+        hints = {400:'Invalid request or billing required',403:'Access denied; check project permissions',404:'Model unavailable; check model ID',429:'Quota exhausted or zero; check AI Studio limits'}
+        raise RuntimeError(f'Gemini HTTP {response.status_code}: {hints.get(response.status_code,"API error")}; no automatic retry')
+    for candidate in response.json().get('candidates', []):
+        for part in candidate.get('content',{}).get('parts',[]):
+            inline = part.get('inlineData',{})
+            if not inline.get('mimeType','').startswith('image/'):
+                continue
+            im = Image.open(io.BytesIO(base64.b64decode(inline['data']))).convert('RGB')
+            out = io.BytesIO(); im.save(out,format='PNG')
+            caption = 'TEST GEMINI API – Ngọc Thịnh\nẢnh AI CHƯA xác minh, không đăng tin trước khi đối chiếu.\n' + '\n'.join(f'{k}: {v[0]:,} / {v[1]:,}' for k,v in new['prices'].items()) + '\n' + source[2]
+            send_photo(out.getvalue(),caption)
+            print('Image sent; baseline unchanged.',flush=True)
+            return
+    raise RuntimeError('Gemini returned no image')
+
+if __name__ == '__main__':
+    try: main()
+    except Exception as exc:
+        print(f'::error::{type(exc).__name__}: {exc}' if isinstance(exc,RuntimeError) else f'::error::{type(exc).__name__}: test failed',flush=True)
+        sys.exit(1)
