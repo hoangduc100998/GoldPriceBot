@@ -591,7 +591,7 @@ def main():
         from price_image import render
         errors = 0
         sent = 0
-        print('GoldPriceBot V1.4.1: thử nghiệm gửi ảnh', flush=True)
+        print('GoldPriceBot V1.4.2: thử nghiệm gửi ảnh', flush=True)
         for source in SOURCES:
             key, name, url, labels = source
             if key not in ('ngoc_thinh', 'vang_tru'):
@@ -620,7 +620,7 @@ def main():
 
     errors = 0
     total = 0
-    print("GoldPriceBot V1.4.1: bắt đầu kiểm tra 6 tiệm vàng", flush=True)
+    print("GoldPriceBot V1.4.2: bắt đầu kiểm tra 6 tiệm vàng", flush=True)
 
     for source in SOURCES:
 
