@@ -536,6 +536,16 @@ def send(text):
         ) from None
 
 
+def send_photo(data, caption):
+    token = os.environ['TELEGRAM_BOT_TOKEN']
+    try:
+        r = requests.post(f'https://api.telegram.org/bot{token}/sendPhoto', data={'chat_id': os.environ['TELEGRAM_CHAT_ID'], 'caption': caption}, files={'photo': ('bang-gia.png', data, 'image/png')}, timeout=45)
+        if not r.ok or not r.json().get('ok'):
+            raise RuntimeError('Telegram từ chối ảnh')
+    except requests.RequestException:
+        raise RuntimeError('Lỗi kết nối Telegram') from None
+
+
 def save(state):
 
     tmp = STATE.with_suffix('.tmp')
@@ -562,6 +572,18 @@ def main():
 
         return 0
 
+    if '--test-images' in sys.argv:
+        from price_image import render
+        for source in SOURCES:
+            if source[0] not in ('ngoc_thinh', 'vang_tru'):
+                continue
+            new = fetch(source)
+            if set(new['prices']) != set(source[3]):
+                raise ValueError('Thiếu loại vàng')
+            data, _ = render(source[0], new, source[3])
+            send_photo(data, f"TEST – {source[1]}\nNguồn: {source[2]}\nẢnh minh họa từ mẫu; giá lấy từ website.")
+        return 0
+
     dry = '--dry-run' in sys.argv
 
     state = (
@@ -574,7 +596,7 @@ def main():
 
     errors = 0
     total = 0
-    print("GoldPriceBot V1.3.4: bắt đầu kiểm tra 6 tiệm vàng", flush=True)
+    print("GoldPriceBot V1.4: bắt đầu kiểm tra 6 tiệm vàng", flush=True)
 
     for source in SOURCES:
 
@@ -603,7 +625,13 @@ def main():
 
             if old and old['prices'] != new['prices']:
 
-                send(message(source, old, new))
+                if key in ('ngoc_thinh', 'vang_tru'):
+                    from price_image import render
+                    data, idx = render(key, new, source[3], old.get('image_index'))
+                    send_photo(data, f"{name} – Bảng giá cập nhật\nNguồn: {source[2]}\nẢnh minh họa từ mẫu; giá lấy từ website.")
+                    new['image_index'] = idx
+                else:
+                    send(message(source, old, new))
                 print(name, ': đã gửi thay đổi')
 
             elif not old:
